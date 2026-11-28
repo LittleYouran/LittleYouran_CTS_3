@@ -1,63 +1,72 @@
 #pragma once
 
+#include <mntent.h>
+
 #include "JsonConfig.hpp"
 #include "Config.hpp"
 #include "Utils.hpp" 
 #include "Logger.hpp"
 
-using namespace Config;
+// Config 的各命名空间别名由 Config.hpp 统一提供
 
 class Function {
 private:
-    static constexpr const char* ufsPath = "/sys/class/block/sda";
-    static constexpr const char* cpusetPath = "/dev/cpuset/";
-    static constexpr const char* cpuctlPath = "/dev/cpuctl/";
     static constexpr const char* qcomGpuPath = "/sys/class/kgsl/kgsl-3d0/";
     static constexpr const char* easSchedPath = "/proc/sys/kernel/sched_energy_aware";
-    static constexpr const char* mtkTouchBoostPath = "/proc/perfmgr/tchbst/user/usrtch";
-    static constexpr const char* mtkPpmPolicyStatusPath = "/proc/ppm/policy_status";
-    static constexpr int mtkPpmSysBoostPolicyIndex = 6;
     
     Utils utils;
     Logger logger;
+
+    // 内核 5.15 起，部分 CFS 调优参数由 /proc/sys/kernel 迁移到 debugfs/sched。
+    // 旧路径不存在时按挂载表定位 debugfs，再回退到常见挂载点。
+    std::string findCfsDebugPath() const {
+        FILE* mounts = setmntent("/proc/self/mounts", "r");
+        if (mounts) {
+            struct mntent entry{};
+            char buffer[4096];
+            while (getmntent_r(mounts, &entry, buffer, sizeof(buffer))) {
+                if (strcmp(entry.mnt_type, "debugfs") != 0) continue;
+                const std::string path = std::string(entry.mnt_dir) + "/sched";
+                if (access(path.c_str(), F_OK) == 0) {
+                    endmntent(mounts);
+                    return path;
+                }
+            }
+            endmntent(mounts);
+        }
+        for (const char* path : { "/sys/kernel/debug/sched", "/d/sched" }) {
+            if (access(path, F_OK) == 0) return path;
+        }
+        return {};
+    }
+
+    // debugfs 下的节点名不带 sched_ 前缀（latency_ns 等），故分两段拼接。
+    void writeCfsParam(const char* name, const char* value) {
+        std::string path = std::string("/proc/sys/kernel/sched_") + name;
+        if (access(path.c_str(), F_OK) != 0) {
+            const std::string debugPath = findCfsDebugPath();
+            if (debugPath.empty()) return;
+            path = debugPath + "/" + name;
+        }
+        utils.FileWrite(path.c_str(), value);
+    }
+
+    // 写单个 EEVDF 节点
+    void writeEevdfParam(const std::string& schedDir, const char* node, const int value) {
+        if (value < 0) return;              // 未配置
+        const std::string path = schedDir + "/" + node;
+        if (access(path.c_str(), F_OK) != 0) return;   // 节点不存在
+        char text[16];
+        FastSnprintf(text, sizeof(text), "%d", value);
+        utils.FileWrite(path.c_str(), text);
+    }
+
 public:
     void AllFunC() {
         cpusetFunction();
         disableGpuBoost();
         CfsSchedOpt();
-    }
-    void disableMtkTouchBoost() {
-        if (access(mtkTouchBoostPath, F_OK) == 0) {
-            writeNodeWithModeRestore(mtkTouchBoostPath, "enable 0");
-        }
-
-        if (access(mtkPpmPolicyStatusPath, F_OK) == 0) {
-            char command[32];
-            FastSnprintf(command, sizeof(command), "%d 0", mtkPpmSysBoostPolicyIndex);
-            writeNodeWithModeRestore(mtkPpmPolicyStatusPath, command);
-        }
-    }
-
-    bool writeNodeWithModeRestore(const char* path, const char* value) {
-        struct stat nodeStat{};
-        if (stat(path, &nodeStat) != 0) return false;
-
-        const mode_t originalMode = nodeStat.st_mode & 07777;
-        int fd = open(path, O_WRONLY | O_NONBLOCK);
-        if (fd < 0) {
-            if (chmod(path, S_IRUSR | S_IWUSR | S_IRGRP | S_IWGRP) != 0) return false;
-            fd = open(path, O_WRONLY | O_NONBLOCK);
-        }
-        if (fd < 0) {
-            chmod(path, originalMode);
-            return false;
-        }
-
-        const size_t length = Faststrlen(value);
-        const bool written = write(fd, value, length) == static_cast<ssize_t>(length);
-        close(fd);
-        const bool restored = chmod(path, originalMode) == 0;
-        return written && restored;
+        EevdfOpt();
     }
 
     void CloseAllFunC() {
@@ -86,11 +95,11 @@ public:
         }
 
         utils.FileWrite("/proc/sys/kernel/sched_schedstats", "0");
-        utils.FileWrite("/proc/sys/kernel/sched_latency_ns", "6000000");
-        utils.FileWrite("/proc/sys/kernel/sched_migration_cost_ns", "500000");
-        utils.FileWrite("/proc/sys/kernel/sched_min_granularity_ns", "1000000");
-        utils.FileWrite("/proc/sys/kernel/sched_wakeup_granularity_ns", "1000000");
-        utils.FileWrite("/proc/sys/kernel/sched_nr_migrate", "32");
+        writeCfsParam("latency_ns", "6000000");
+        writeCfsParam("migration_cost_ns", "500000");
+        writeCfsParam("min_granularity_ns", "1000000");
+        writeCfsParam("wakeup_granularity_ns", "1000000");
+        writeCfsParam("nr_migrate", "32");
         utils.FileWrite("/proc/sys/kernel/sched_util_clamp_min", "0");
         utils.FileWrite("/proc/sys/kernel/sched_util_clamp_max", "1024");
         if (checkEasSched()) {
@@ -115,7 +124,12 @@ public:
         logger.Debug("system_background: %s", Cpuset::system_background.c_str());
         logger.Debug("restricted: %s", Cpuset::restricted.c_str());
 
-        logger.Info("CpuSet调整完毕");
+        // 只在首次应用时提示
+        static bool announced = false;
+        if (!announced) {
+            logger.Info("CpuSet调整完毕");
+            announced = true;
+        }
     }
 
     
@@ -146,23 +160,30 @@ public:
         logger.Debug("force_rail_on调整为: 0");
         logger.Debug("bus_split调整为: 1");
 
-        logger.Info("高通GPU已优化完毕");
+        static bool announced = false;
+        if (!announced) {
+            logger.Info("高通GPU已优化完毕");
+            announced = true;
+        }
     }
 
     void CfsSchedOpt() {
         if (!Scheduler::enable) return;
+        // 只在首次应用时提示
+        static bool announced = false;
         utils.FileWrite("/proc/sys/kernel/sched_schedstats", Scheduler::Sched_schedstats ? "1" : "0");
-        utils.FileWrite("/proc/sys/kernel/sched_latency_ns", Scheduler::Sched_latency_ns);
-        utils.FileWrite("/proc/sys/kernel/sched_migration_cost_ns", Scheduler::Sched_migration_cost_ns);
-        utils.FileWrite("/proc/sys/kernel/sched_min_granularity_ns", Scheduler::Sched_min_granularity_ns);
-        utils.FileWrite("/proc/sys/kernel/sched_wakeup_granularity_ns", Scheduler::Sched_wakeup_granularity_ns);
-        utils.FileWrite("/proc/sys/kernel/sched_nr_migrate", Scheduler::Sched_nr_migrate);
+        writeCfsParam("latency_ns", Scheduler::Sched_latency_ns.c_str());
+        writeCfsParam("migration_cost_ns", Scheduler::Sched_migration_cost_ns.c_str());
+        writeCfsParam("min_granularity_ns", Scheduler::Sched_min_granularity_ns.c_str());
+        writeCfsParam("wakeup_granularity_ns", Scheduler::Sched_wakeup_granularity_ns.c_str());
+        writeCfsParam("nr_migrate", Scheduler::Sched_nr_migrate.c_str());
         utils.FileWrite("/proc/sys/kernel/sched_util_clamp_min", Scheduler::Sched_util_clamp_min);
         utils.FileWrite("/proc/sys/kernel/sched_util_clamp_max", Scheduler::Sched_util_clamp_max);
         
         if (checkEasSched()) {
             utils.FileWrite("/proc/sys/kernel/sched_energy_aware", Scheduler::Sched_energy_aware ? "1" : "0");
-            logger.Info(Scheduler::Sched_energy_aware ? "已开启EAS调度器" : "已关闭EAS调度器");
+            if (!announced)
+                logger.Info(Scheduler::Sched_energy_aware ? "已开启EAS调度器" : "已关闭EAS调度器");
         } else
             logger.Error("您的设备并不支持EAS调度器");
 
@@ -175,7 +196,25 @@ public:
         logger.Debug("Sched_util_clamp_min调整为: %s", Scheduler::Sched_util_clamp_min.c_str());
         logger.Debug("Sched_util_clamp_max调整为: %s", Scheduler::Sched_util_clamp_max.c_str());
 
-        logger.Info("CFS调度器已优化完毕");
+        if (!announced) {
+            logger.Info("调度器参数已优化完毕");
+            announced = true;
+        }
+    }
+
+    // 左节点名，右配置键
+    void EevdfOpt() {
+        if (!Eevdf::enable) return;              // 开关关闭
+        const std::string schedDir = findCfsDebugPath();
+        if (schedDir.empty()) return;            // 无 EEVDF
+
+        writeEevdfParam(schedDir, "base_slice_ns",      Eevdf::base_slice_ns);
+        writeEevdfParam(schedDir, "migration_cost_ns",  Eevdf::migration_cost_ns);
+        writeEevdfParam(schedDir, "nr_migrate",         Eevdf::nr_migrate);
+        writeEevdfParam(schedDir, "tunable_scaling",    Eevdf::tunable_scaling);
+        writeEevdfParam(schedDir, "latency_warn_once",  Eevdf::latency_warn_once);
+        writeEevdfParam(schedDir, "latency_warn_ms",    Eevdf::latency_warn_ms);
+        writeEevdfParam(schedDir, "verbose",            Eevdf::verbose);
     }
 
     bool checkQcom() const {

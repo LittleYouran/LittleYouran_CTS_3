@@ -2,7 +2,8 @@
 
 int main(void) {
     Schedule sched;
-    while (true) {
-        sleep(3600 * 24 * 365);
-    } 
+    // 真正挂起等信号, 不做定时轮询
+    for (;;) {
+        (void)pause();
+    }
 }

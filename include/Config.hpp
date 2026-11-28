@@ -46,6 +46,19 @@ namespace Config {
         bool enable = false;
     }
 
+    // 三个调频引擎开关
+    namespace Fas {
+        bool enable = true;
+    }
+
+    namespace Fengchi {
+        bool enable = true;
+    }
+
+    namespace Feas {
+        bool enable = true;
+    }
+
     namespace Scheduler {
         bool enable = false;
         bool Sched_energy_aware = false;
@@ -57,6 +70,18 @@ namespace Config {
         string_t Sched_nr_migrate;
         string_t Sched_util_clamp_min;
         string_t Sched_util_clamp_max;
+    }
+
+    // EEVDF 开关与参数
+    namespace Eevdf {
+        bool enable = false;
+        int base_slice_ns = -1;
+        int migration_cost_ns = -1;
+        int nr_migrate = -1;
+        int tunable_scaling = -1;
+        int latency_warn_once = -1;
+        int latency_warn_ms = -1;
+        int verbose = -1;
     }
 
     namespace Performances {
@@ -75,3 +100,21 @@ namespace Config {
     // auxiliary optimization callbacks.
     inline std::mutex applyMutex;
 };
+
+// 各子命名空间的别名。用 namespace alias 而不是 using namespace Config，
+// 引入的名字是显式列出来的；只在这里定义一次（Config.hpp 有 #pragma once），
+// 避免和其它头文件重复定义冲突。
+namespace Meta = Config::Meta;
+namespace Policy = Config::Policy;
+namespace Cpuset = Config::Cpuset;
+namespace LaunchBoost = Config::LaunchBoost;
+namespace DisableGpuBoost = Config::DisableGpuBoost;
+namespace Fas = Config::Fas;
+namespace Fengchi = Config::Fengchi;
+namespace Feas = Config::Feas;
+namespace Scheduler = Config::Scheduler;
+namespace Eevdf = Config::Eevdf;
+namespace Performances = Config::Performances;
+
+using Config::SchedParam;
+using Config::applyMutex;

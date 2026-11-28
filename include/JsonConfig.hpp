@@ -5,8 +5,8 @@
 #include "Logger.hpp"
 #include <stdexcept>
 
-using namespace Config;
-using namespace qlib;
+// Config 的各命名空间别名由 Config.hpp 统一提供
+using qlib::json_view_t;
 
 class JsonConfig {
 private:
@@ -52,7 +52,7 @@ public:
 
         std::string text((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
 
-        int result = json::parse(&json, text.data(), text.data() + text.size());
+        int result = qlib::json::parse(&json, text.data(), text.data() + text.size());
         if (result != 0) {
             logger.Error("解析json配置文件失败 错误: %d", result);
             return false; 
@@ -91,6 +91,14 @@ public:
         } catch (const qlib::exception& e) {
             logger.Error("Meta节点异常 错误消息: %d", e.what());
         }
+
+        // 引擎开关先读，缺省开
+        try { Fas::enable = json["Function"]["fas"]["enable"].get<bool>(); }
+        catch (const qlib::exception&) { Fas::enable = true; }
+        try { Fengchi::enable = json["Function"]["fengchi"]["enable"].get<bool>(); }
+        catch (const qlib::exception&) { Fengchi::enable = true; }
+        try { Feas::enable = json["Function"]["feas"]["enable"].get<bool>(); }
+        catch (const qlib::exception&) { Feas::enable = true; }
 
         try {
             #if DEBUG_DURATION
@@ -136,6 +144,14 @@ public:
                 logger.Debug("DisableGpuBoost 开关: %s", DisableGpuBoost::enable ? "开启" : "关闭");
             #endif
 
+            // 三个开关独立解析，缺字段不影响其它配置
+            #if DEBUG_DURATION
+                logger.Debug("引擎开关 FAS:%s 风驰:%s FEAS:%s",
+                    Fas::enable ? "开" : "关",
+                    Fengchi::enable ? "开" : "关",
+                    Feas::enable ? "开" : "关");
+            #endif
+
             auto& Scheduler = json["Function"]["Scheduler"];
             Scheduler::enable = Scheduler["enable"].get<bool>();
             Scheduler::Sched_energy_aware = Scheduler["sched_energy_aware"].get<bool>();
@@ -159,6 +175,29 @@ public:
                 logger.Debug("Sched_nr_migrate: %s", Scheduler::Sched_nr_migrate.c_str());
                 logger.Debug("Sched_util_clamp_min: %s", Scheduler::Sched_util_clamp_min.c_str());
                 logger.Debug("Sched_util_clamp_max: %s", Scheduler::Sched_util_clamp_max.c_str());
+            #endif
+
+            // EEVDF: 缺字段静默跳过
+            try {
+                auto& EevdfNode = json["Function"]["eevdf"];
+                try { Eevdf::enable            = EevdfNode["enable"].get<bool>(); } catch (const qlib::exception&) {}
+                try { Eevdf::base_slice_ns     = EevdfNode["sched_base_slice"].get<int>(); } catch (const qlib::exception&) {}
+                try { Eevdf::migration_cost_ns = EevdfNode["sched_migration_cost_ns"].get<int>(); } catch (const qlib::exception&) {}
+                try { Eevdf::nr_migrate        = EevdfNode["sched_nr_migrate"].get<int>(); } catch (const qlib::exception&) {}
+                try { Eevdf::tunable_scaling   = EevdfNode["sched_tunable_scaling"].get<int>(); } catch (const qlib::exception&) {}
+                try { Eevdf::latency_warn_once = EevdfNode["sched_latency_warn_once"].get<int>(); } catch (const qlib::exception&) {}
+                try { Eevdf::latency_warn_ms   = EevdfNode["sched_latency_warn_ms"].get<int>(); } catch (const qlib::exception&) {}
+                try { Eevdf::verbose           = EevdfNode["sched_verbose"].get<int>(); } catch (const qlib::exception&) {}
+            } catch (const qlib::exception&) {}
+
+            #if DEBUG_DURATION
+                logger.Debug("eevdf base_slice_ns: %d", Eevdf::base_slice_ns);
+                logger.Debug("eevdf migration_cost_ns: %d", Eevdf::migration_cost_ns);
+                logger.Debug("eevdf nr_migrate: %d", Eevdf::nr_migrate);
+                logger.Debug("eevdf tunable_scaling: %d", Eevdf::tunable_scaling);
+                logger.Debug("eevdf latency_warn_once: %d", Eevdf::latency_warn_once);
+                logger.Debug("eevdf latency_warn_ms: %d", Eevdf::latency_warn_ms);
+                logger.Debug("eevdf verbose: %d", Eevdf::verbose);
             #endif
         } catch (const qlib::exception& e) {
             logger.Error("Function节点异常 错误消息: %d", e.what());

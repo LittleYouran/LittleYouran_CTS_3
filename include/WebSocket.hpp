@@ -11,8 +11,8 @@
 #include <fcntl.h>
 #include <poll.h>
 
-// 与官方新版 WebUI v3.0 配套的子协议密钥
-static constexpr const char* WS_KEY = "!TcsEUQ#Be8bk4bk!dcf341Bo4NwXdQi8hik2_l3BXOJ2$hQOeHKDAUL1jrQUnkx";
+// 与 webroot 源码 src/config/socket.ts 的 SOCKET_KEY 必须逐字一致
+static constexpr const char* WS_KEY = "!LyCTS3#Web2026!a7K2mP9qR4tW6yZ1xV8bN3cF5gH0jL2sD7fG4hJ6kQ9wE";
 
 // ---- SHA-1 (RFC 3174) ----
 struct Sha1Ctx {
@@ -102,6 +102,11 @@ static void base64_encode(const unsigned char* in, size_t n, char* out) {
 }
 
 // ---- WebSocket 服务器 ----
+// 仅对 ASCII 字母做小写化: 不能用 | 0x20, 那会把 '[' 和 '{' 之类也判成同一个字符
+static inline int asciiLower(int c) {
+    return (c >= 'A' && c <= 'Z') ? c + ('a' - 'A') : c;
+}
+
 // 大小写不敏感子串搜索 (HTTP 头名不区分大小写)
 static const char* strcasestr_ci(const char* haystack, const char* needle) {
     if (!haystack || !needle || !*needle) return nullptr;
@@ -109,8 +114,8 @@ static const char* strcasestr_ci(const char* haystack, const char* needle) {
     for (const char* p = haystack; *p; ++p) {
         size_t i = 0;
         while (i < nlen && p[i] &&
-               (p[i] == needle[i] ||
-                (p[i] | 0x20) == (needle[i] | 0x20))) i++;
+               asciiLower((unsigned char)p[i]) ==
+                   asciiLower((unsigned char)needle[i])) i++;
         if (i == nlen) return p;
     }
     return nullptr;
@@ -120,6 +125,7 @@ class WebSocketServer {
 private:
     static constexpr int WS_PORT = 31415;
     static constexpr const char* LOG_PATH = "/sdcard/Android/CTS/log.txt";
+    static constexpr const char* FAS_LOG_PATH = "/sdcard/Android/CTS/fas.txt";
     static constexpr const char* WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 
     struct StateClient {
@@ -137,25 +143,46 @@ private:
     int listenFd_ = -1;                 // Stop() 关闭以打断 accept
     AppModeService* appModes_ = nullptr;
     std::function<std::string()> packageProvider_;
+    // FAS 配置读写
+    std::function<std::string()> fasPayloadProvider_;
+    std::function<void(const std::string&)> fasSaveHandler_;
     std::function<std::string()> effectiveModeProvider_;
     std::mutex clientsMutex_;
     std::vector<std::weak_ptr<StateClient>> stateClients_;
 
     static bool wsSend(int fd, const char* data, size_t len) {
-        if (len > 65535) return false;
+        constexpr size_t maxPayload = static_cast<size_t>(1) << 31;
+        if (len > maxPayload) return false;
+
         unsigned char hdr[10];
         size_t hlen = 2;
         hdr[0] = 0x81;  // FIN + text
         if (len < 126) {
             hdr[1] = (unsigned char)len;
-        } else {
+        } else if (len <= 65535) {
             hdr[1] = 126;
             hdr[2] = (unsigned char)(len >> 8);
             hdr[3] = (unsigned char)(len & 0xFF);
             hlen = 4;
+        } else {
+            // 64 位扩展长度: 规则表变大后单帧仍是一条完整 JSON 消息
+            hdr[1] = 127;
+            for (int i = 0; i < 8; i++) {
+                hdr[2 + i] = (unsigned char)(static_cast<uint64_t>(len) >> (56 - i * 8));
+            }
+            hlen = 10;
         }
+
         if (write(fd, hdr, hlen) != (ssize_t)hlen) return false;
-        return write(fd, data, len) == (ssize_t)len;
+
+        // socket 缓冲区可能装不下，写满为止
+        size_t offset = 0;
+        while (offset < len) {
+            const ssize_t written = write(fd, data + offset, len - offset);
+            if (written <= 0) return false;
+            offset += static_cast<size_t>(written);
+        }
+        return true;
     }
 
     static bool wsSendStr(int fd, const std::string& s) {
@@ -302,9 +329,9 @@ private:
         return true;
     }
 
-    void handleLogs(int fd) {
+    void handleLogs(int fd, const char* logPath) {
         // 推送现有内容 (分块)
-        std::ifstream ifs(LOG_PATH, std::ios::binary);
+        std::ifstream ifs(logPath, std::ios::binary);
         if (ifs) {
             std::string content((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
             if (!content.empty()) {
@@ -315,7 +342,7 @@ private:
         // inotify 监听增量 (位置为连接局部, 多连接互不干扰)
         const int inot = inotify_init();
         if (inot < 0) { close(fd); return; }
-        const int wd = inotify_add_watch(inot, LOG_PATH, IN_MODIFY);
+        const int wd = inotify_add_watch(inot, logPath, IN_MODIFY);
         if (wd < 0) { close(inot); close(fd); return; }
 
         std::streamoff lastPos = 0;
@@ -346,7 +373,7 @@ private:
                 if (len <= 0) continue;
 
                 // 读新增内容 (从文件尾部)
-                std::ifstream ifs2(LOG_PATH, std::ios::binary | std::ios::ate);
+                std::ifstream ifs2(logPath, std::ios::binary | std::ios::ate);
                 if (!ifs2) break;
                 const std::streamoff size = ifs2.tellg();
                 if (size < lastPos) lastPos = 0;   // 文件被清空
@@ -497,6 +524,22 @@ private:
         closeClient(client);
     }
 
+    // FAS 配置通道
+    void handleFas(const std::shared_ptr<StateClient>& client) {
+        if (!fasPayloadProvider_) { closeClient(client); return; }
+        if (!sendClient(client, fasPayloadProvider_())) { closeClient(client); return; }
+
+        while (true) {
+            std::string message;
+            if (!wsReadFrame(client->fd, message)) break;
+            if (message.rfind("save\t", 0) == 0 && fasSaveHandler_) {
+                fasSaveHandler_(message.substr(5));
+            }
+            if (!sendClient(client, fasPayloadProvider_())) break;
+        }
+        closeClient(client);
+    }
+
     // 连接处理入口
     void handleConnection(int fd) {
         std::string key;
@@ -525,11 +568,15 @@ private:
         logger.Debug("WebUI: 已连接 %s", path.c_str());
 
         if (path == "/logs") {
-            handleLogs(fd);
+            handleLogs(fd, LOG_PATH);
+        } else if (path == "/faslog") {
+            handleLogs(fd, FAS_LOG_PATH);
         } else if (path == "/modes") {
             handleModes(std::make_shared<StateClient>(fd, false));
         } else if (path == "/app-modes") {
             handleAppModes(std::make_shared<StateClient>(fd, true));
+        } else if (path == "/fas") {
+            handleFas(std::make_shared<StateClient>(fd, false));
         } else {
             close(fd);
         }
@@ -603,6 +650,13 @@ public:
         appModes_ = appModes;
         packageProvider_ = std::move(packageProvider);
         effectiveModeProvider_ = std::move(effectiveModeProvider);
+    }
+
+    // 注册 FAS 读写回调
+    void ConfigureFas(std::function<std::string()> payloadProvider,
+                      std::function<void(const std::string&)> saveHandler) {
+        fasPayloadProvider_ = std::move(payloadProvider);
+        fasSaveHandler_ = std::move(saveHandler);
     }
 
     void NotifyStateChanged() {

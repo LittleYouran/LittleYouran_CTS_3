@@ -5,7 +5,11 @@
 #include "Utils.hpp"
 
 #include <cstring>
+#include <ctime>
+#include <poll.h>
+#include <signal.h>
 #include <string>
+#include <sys/syscall.h>
 #include <unistd.h>
 #include <unordered_set>
 #include <vector>
@@ -67,6 +71,8 @@ public:
 
 class OnePlus {
 public:
+    ~OnePlus() { closePidFd(); }
+
     bool Init() {
         governor_ = detectGovernor();
         if (governor_.empty()) return false;
@@ -96,6 +102,34 @@ public:
 
     bool available() const { return !governor_.empty(); }
 
+    // 记录游戏进程
+    void trackGame(const std::string& package, const int pid) {
+        if (pid <= 0 || package.empty()) return;
+        if (gamePackage_ == package && gamePid_ == pid) return;
+        closePidFd();
+        gamePackage_ = package;
+        gamePid_ = pid;
+        pidFd_ = openPidFd(pid);
+        visCheckNs_ = 0;
+    }
+
+    // 游戏是否存活
+    bool gameAlive() const {
+        if (gamePid_ <= 0) return false;
+        if (pidFd_ >= 0) {
+            struct pollfd pfd = { pidFd_, POLLIN, 0 };
+            return poll(&pfd, 1, 0) == 0;   // 无事件即存活
+        }
+        return kill(gamePid_, 0) == 0;
+    }
+
+    // 是否需要风驰
+    bool shouldActivate(const std::string& foreground) {
+        if (supports(foreground)) return true;
+        if (gamePackage_.empty() || !gameAlive()) return false;
+        return gameVisible();   // 小窗挂着
+    }
+
     void setActive(bool enable) {
         if (active_ == enable) return;
         active_ = enable;
@@ -122,6 +156,9 @@ private:
     static constexpr const char* availableGovernorsPath =
         "/sys/devices/system/cpu/cpufreq/policy0/scaling_available_governors";
 
+    // 可见性缓存 2 秒
+    static constexpr std::uint64_t kVisCacheNs = 2000000000ULL;
+
     Utils utils_;
     Logger logger_;
     OplusPackages packageSource_;
@@ -129,6 +166,56 @@ private:
     std::unordered_set<std::string_view> names_;
     std::string governor_;
     bool active_ = false;
+
+    std::string gamePackage_;
+    int gamePid_ = -1;
+    int pidFd_ = -1;
+    std::uint64_t visCheckNs_ = 0;
+    bool visResult_ = false;
+
+    static std::uint64_t monoNs() {
+        struct timespec ts {};
+        clock_gettime(CLOCK_MONOTONIC, &ts);
+        return static_cast<std::uint64_t>(ts.tv_sec) * 1000000000ULL +
+               static_cast<std::uint64_t>(ts.tv_nsec);
+    }
+
+    // 开 pidfd（5.3+）
+    static int openPidFd(const int pid) {
+#ifdef SYS_pidfd_open
+        return static_cast<int>(syscall(SYS_pidfd_open, pid, 0));
+#else
+        (void)pid;
+        return -1;
+#endif
+    }
+
+    void closePidFd() {
+        if (pidFd_ >= 0) {
+            close(pidFd_);
+            pidFd_ = -1;
+        }
+    }
+
+    // 窗口是否可见
+    bool gameVisible() {
+        const std::uint64_t now = monoNs();
+        if (visCheckNs_ != 0 && now - visCheckNs_ < kVisCacheNs)
+            return visResult_;
+        visCheckNs_ = now;
+
+        // 只认 isVisible=true 的窗口，后台图层会残留
+        char command[320];
+        char buffer[32] = {0};
+        FastSnprintf(command, sizeof(command),
+            "dumpsys window windows 2>/dev/null "
+            "| awk '/Window #/{w=$0} /isVisible=true/{print w}' "
+            "| grep -c '%s'",
+            gamePackage_.c_str());
+        utils_.popenRead(command, buffer, sizeof(buffer) - 1);
+        visResult_ = Fastatoi(buffer) > 0;
+        return visResult_;
+    }
 
     std::string detectGovernor() {
         char governors[512] = {0};

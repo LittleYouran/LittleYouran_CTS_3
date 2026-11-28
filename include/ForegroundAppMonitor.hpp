@@ -5,6 +5,7 @@
 
 #include <atomic>
 #include <functional>
+#include <poll.h>
 #include <string>
 #include <thread>
 #include <unordered_set>
@@ -12,11 +13,13 @@
 class ForegroundAppMonitor {
 public:
     using Callback = std::function<void(const std::string&)>;
+    using EmptyCallback = std::function<void()>;
     using TrackedFn = std::function<bool(const std::string&)>;
 
-    void start(Callback callback, TrackedFn tracked = {}) {
+    void start(Callback callback, TrackedFn tracked = {}, EmptyCallback pidsCallback = {}) {
         callback_ = std::move(callback);
         trackedFn_ = std::move(tracked);
+        pidsCallback_ = std::move(pidsCallback);
         running_.store(true, std::memory_order_relaxed);
         std::thread(&ForegroundAppMonitor::monitorTask, this).detach();
     }
@@ -24,6 +27,12 @@ public:
     std::string currentPackage() const {
         std::lock_guard<std::mutex> lock(mutex_);
         return currentPackage_;
+    }
+
+    // 当前前台 pid
+    int currentPid() const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return currentPid_;
     }
 
 private:
@@ -48,11 +57,14 @@ private:
     Utils utils_;
     Logger logger_;
     Callback callback_;
+    EmptyCallback pidsCallback_;
     TrackedFn trackedFn_;
     std::atomic<bool> running_{false};
     mutable std::mutex mutex_;
     std::unordered_set<int> topAppPids_;
     std::string currentPackage_;
+    int currentPid_ = -1;
+    int detectedPid_ = -1;
 
     static bool looksLikePackage(const std::string& process) {
         if (process.empty() || process.find('.') == std::string::npos ||
@@ -114,7 +126,10 @@ private:
                 slot = cand;
             }
         }
-        return bestTracked.process.empty() ? bestNormal.process : bestTracked.process;
+        const Candidate& best =
+            bestTracked.process.empty() ? bestNormal : bestTracked;
+        detectedPid_ = best.pid;
+        return best.process;
     }
 
     bool packagePresent(const std::unordered_set<int>& pids,
@@ -138,6 +153,12 @@ private:
 
     void publishIfChanged() {
         const auto newPids = readPidSet();
+
+        // top-app 的 pid 集合没变就什么都不用做。
+        // 500ms 定时轮询只在「集合变了」时才展开，否则光是给十几个进程
+        // 读 /proc/<pid>/cmdline 就能吃掉 0.5% CPU。
+        if (!currentPackage_.empty() && newPids == topAppPids_) return;
+
         std::unordered_set<int> added;
         for (const int pid : newPids) {
             if (topAppPids_.find(pid) == topAppPids_.end()) added.insert(pid);
@@ -152,43 +173,63 @@ private:
         if (!current.empty() && packagePresent(newPids, current) &&
             trackedFn_ && trackedFn_(current)) {
             topAppPids_ = newPids;
+            // 同包，进程集合变了
+            if (pidsCallback_) pidsCallback_();
             return;
         }
 
-        if (added.empty() && !current.empty() && packagePresent(newPids, current)) {
-            topAppPids_ = newPids;
-            return;
+        std::string package = detectPackage(added.empty() ? newPids : added);
+        // 解析落在已退出的进程上，退回全量判定
+        if (package.empty() || !packagePresent(newPids, package)) {
+            package = detectPackage(newPids);
         }
-
-        const std::string package = detectPackage(added.empty() ? newPids : added);
         topAppPids_ = newPids;
-        if (package.empty() || package == current) return;
+        if (package.empty() || package == current) {
+            // 同包，进程集合变了
+            if (pidsCallback_) pidsCallback_();
+            return;
+        }
 
         {
             std::lock_guard<std::mutex> lock(mutex_);
             if (package == currentPackage_) return;
             currentPackage_ = package;
+            currentPid_ = detectedPid_;
         }
-        if (callback_) callback_(package);
+        if (callback_) {
+            callback_(package);
+        }
     }
 
     void monitorTask() {
         publishIfChanged();
         const int fd = inotify_init1(IN_CLOEXEC);
-        if (fd < 0) return;
+        if (fd < 0) {
+            logger_.Warn("前台监控: inotify 初始化失败");
+            return;
+        }
+        // 同时盯文件和目录：cgroupfs 上文件级事件在部分内核缺失，
+        // 目录级（IN_CREATE/IN_MOVED_TO）通常还有，两个都挂上。
         const int wd = inotify_add_watch(fd, topAppProcs,
             IN_MODIFY | IN_CLOSE_WRITE | IN_ATTRIB);
         const int dirWd = inotify_add_watch(fd, topAppDirectory,
             IN_MODIFY | IN_CLOSE_WRITE | IN_ATTRIB | IN_MOVED_TO | IN_CREATE);
         if (wd < 0 && dirWd < 0) {
+            logger_.Error("前台监控: cgroup 不可监听，前台检测不可用");
             close(fd);
             return;
         }
 
+        // 纯事件驱动：阻塞在 read 上，有变化才醒，没有任何定时轮询。
         char buffer[4096];
         while (running_.load(std::memory_order_relaxed)) {
             const ssize_t length = read(fd, buffer, sizeof(buffer));
-            if (length > 0) publishIfChanged();
+            if (length < 0) {
+                if (errno == EINTR) continue;
+                break;
+            }
+            if (length == 0) break;
+            publishIfChanged();
         }
         close(fd);
     }

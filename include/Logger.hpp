@@ -51,13 +51,14 @@ public:
     }
 
     void setLogLevel(const string_t& level) {
-        if (level == "DEBUG") 
+        // README 里写的是 WARNNING, 三种拼法都认, 免得用户填了却被静默忽略
+        if (level == "DEBUG")
             logLevel_ = LOG_LEVEL::DEBUG;
-        else if (level == "INFO") 
+        else if (level == "INFO")
             logLevel_ = LOG_LEVEL::INFO;
-        else if (level == "WARN") 
+        else if (level == "WARN" || level == "WARNING" || level == "WARNNING")
             logLevel_ = LOG_LEVEL::WARN;
-        else if (level == "ERROR") 
+        else if (level == "ERROR")
             logLevel_ = LOG_LEVEL::ERROR;
     }
 
