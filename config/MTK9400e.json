@@ -33,17 +33,36 @@
         "DisableGpuBoost": {
             "enable": false
         },
+        "fas": {
+            "enable": true
+        },
+        "fengchi": {
+            "enable": false
+        },
+        "feas": {
+            "enable": false
+        },
         "Scheduler": {
             "enable": true,
-            "sched_latency_ns": "0",
-            "sched_migration_cost_ns": "0",
-            "sched_min_granularity_ns": "0",
-            "sched_wakeup_granularity_ns": "0",
-            "sched_nr_migrate": "0",
+            "sched_latency_ns": "12000000",
+            "sched_migration_cost_ns": "600000",
+            "sched_min_granularity_ns": "4000000",
+            "sched_wakeup_granularity_ns": "1600000",
+            "sched_nr_migrate": "32",
             "sched_util_clamp_min": "0",
             "sched_util_clamp_max": "1024",
             "sched_energy_aware": true,
             "sched_schedstats": false
+        },
+         "eevdf":{
+            "enable": true,
+            "sched_base_slice": 2800000,
+            "sched_migration_cost_ns": 500000,
+            "sched_nr_migrate": 32,
+            "sched_tunable_scaling": 0,
+            "sched_latency_warn_once": 0,
+            "sched_latency_warn_ms": 20,
+            "sched_verbose": 0
         }
     },
     "Switch": {

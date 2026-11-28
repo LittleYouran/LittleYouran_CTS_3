@@ -2,7 +2,7 @@
     "meta":{
         "name": "SDM8Elite",
         "version": 1,
-        "author": "MoWei",
+        "author": "LittleYouran",
         "loglevel": "INFO"
     },
     "Policy":{
@@ -33,17 +33,36 @@
         "DisableGpuBoost": {
             "enable": false
         },
+        "fas": {
+            "enable": true
+        },
+        "fengchi": {
+            "enable": false
+        },
+        "feas": {
+            "enable": false
+        },
         "Scheduler": {
             "enable": true,
-            "sched_energy_aware": true,
-            "sched_schedstats": false,
-            "sched_latency_ns": "10000000",
-            "sched_migration_cost_ns": "100000",
-            "sched_min_granularity_ns": "15000000",
-            "sched_wakeup_granularity_ns": "2000000",
-            "sched_nr_migrate": "30",
+            "sched_latency_ns": "12000000",
+            "sched_migration_cost_ns": "600000",
+            "sched_min_granularity_ns": "4000000",
+            "sched_wakeup_granularity_ns": "1600000",
+            "sched_nr_migrate": "32",
             "sched_util_clamp_min": "0",
-            "sched_util_clamp_max": "1024"
+            "sched_util_clamp_max": "1024",
+            "sched_energy_aware": true,
+            "sched_schedstats": false
+        },
+         "eevdf":{
+            "enable": true,
+            "sched_base_slice": 2800000,
+            "sched_migration_cost_ns": 500000,
+            "sched_nr_migrate": 32,
+            "sched_tunable_scaling": 0,
+            "sched_latency_warn_once": 0,
+            "sched_latency_warn_ms": 20,
+            "sched_verbose": 0
         }
     },
     "Switch": {
@@ -191,8 +210,8 @@
                 "c3": ""
             },
           "MaxFreq": {
-            "c0": "2400000",
-            "c1": "2649600",
+            "c0": "1996800",
+            "c1": "2438400",
             "c2": "",
             "c3": ""
           },
@@ -225,7 +244,7 @@
                 "Path10": "target_load_thresh",
                 "value10": "1024",
                 "Path11": "target_loads",
-                "value11": "3 1363200:-6 1996800:-13",
+                "value11": "3 1363200 -13",
                 "Path12": "up_rate_limit_us",
                 "value12": "2000"
               },
@@ -327,8 +346,8 @@
                 "c3": ""
             },
             "MaxFreq":{
-                "c0": "3072000",
-                "c1": "3513600",
+                "c0": "3321600",
+                "c1": "3801600",
                 "c2": "",
                 "c3": ""
             },
