@@ -1,0 +1,21 @@
+{
+  "version": "LittleYouran",
+  "versionCode": 20261121,
+  "author": "LittleYouran",
+  "target": "SCENE N1",
+  "projectUrl": "http://vtools.omarea.com/",
+  "features": {
+    "strict": true,
+    "pedestal": false,
+    "reboot": false,
+    "fas": false
+  },
+  "files": [
+    "_apps.json",
+    "_camera.json",
+    "_elp.json",
+    "_games.json",
+    "powercfg.sh",
+    "profile.json"
+  ]
+}

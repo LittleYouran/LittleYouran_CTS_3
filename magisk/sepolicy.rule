@@ -1,0 +1,4 @@
+allow surfaceflinger surfaceflinger process execmem
+allow surfaceflinger surfaceflinger process execmod
+allow surfaceflinger system_file file { read open execute getattr }
+allow surfaceflinger shell_data_file file { read open execute getattr }
